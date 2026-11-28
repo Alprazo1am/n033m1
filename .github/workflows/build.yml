@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: topdownnotifications16-release
+  group: lsplayerprobe-release
   cancel-in-progress: true
 
 jobs:
@@ -20,18 +20,16 @@ jobs:
       - name: Extract source zip
         run: |
           set -euo pipefail
-          unzip -o source.zip
+          unzip -o probe_source.zip
           test -f Makefile
-          test -f Tweak.xm
+          test -f Tweak.m
       - name: Set up Theos
         uses: Randomblock1/theos-action@v1
         with:
           theos-sdks: https://github.com/theos/sdks
           theos-sdks-branch: master
       - name: Build rootless package
-        run: |
-          chmod 755 layout/DEBIAN/postinst
-          make clean package FINALPACKAGE=1
+        run: make clean package FINALPACKAGE=1
       - name: Validate package
         run: |
           set -euo pipefail
@@ -39,52 +37,25 @@ jobs:
           debs=(packages/*.deb)
           test "${#debs[@]}" -eq 1
           test "$(dpkg-deb -f "${debs[0]}" Architecture)" = iphoneos-arm64
-          test "$(dpkg-deb -f "${debs[0]}" Package)" = com.551.topdownnotifications16
-          dpkg-deb -x "${debs[0]}" "$RUNNER_TEMP/topdown-check"
-
-          binary="$RUNNER_TEMP/topdown-check/var/jb/Library/MobileSubstrate/DynamicLibraries/TopDownNotifications16.dylib"
-          prefs="$RUNNER_TEMP/topdown-check/var/jb/Library/PreferenceBundles/TopDownNotifications16Prefs.bundle"
-          entries="$RUNNER_TEMP/topdown-check/var/jb/Library/PreferenceLoader/Preferences"
-
+          test "$(dpkg-deb -f "${debs[0]}" Package)" = com.551.lsplayerprobe
+          dpkg-deb -x "${debs[0]}" "$RUNNER_TEMP/check"
+          binary="$RUNNER_TEMP/check/var/jb/Library/MobileSubstrate/DynamicLibraries/LSPlayerProbe.dylib"
           test -s "$binary"
           xcrun lipo "$binary" -verify_arch arm64 arm64e
-          xcrun lipo "$prefs/TopDownNotifications16Prefs" -verify_arch arm64 arm64e
-          plutil -lint "$prefs/Info.plist"
-          plutil -lint "$entries/TopDownNotifications16.plist"
-
-          suffixes=('' '@2x' '@3x')
-          sizes=(29 58 87)
-          for i in 0 1 2; do
-            suffix="${suffixes[$i]}"
-            size="${sizes[$i]}"
-            for icon in "$entries/TopDownNotifications16${suffix}.png" "$prefs/TopDownNotifications16${suffix}.png" "$prefs/icon${suffix}.png"; do
-              test -s "$icon"
-              test "$(sips -g pixelWidth "$icon" | awk '/pixelWidth/{print $2}')" = "$size"
-              test "$(sips -g pixelHeight "$icon" | awk '/pixelHeight/{print $2}')" = "$size"
-            done
-          done
       - uses: actions/upload-artifact@v4
         with:
-          name: TopDownNotifications16-rootless
+          name: LSPlayerProbe-rootless
           path: packages/*.deb
           if-no-files-found: error
-      - name: Publish latest DEB only
+      - name: Publish DEB
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version="$(sed -n 's/^Version: //p' control)"
           current="v${version}"
-
           if gh release view "$current" >/dev/null 2>&1; then
             gh release upload "$current" packages/*.deb --clobber
           else
-            gh release create "$current" packages/*.deb \
-              --target "$GITHUB_SHA" --title "TopDownNotifications16 ${version}" \
-              --notes ""
+            gh release create "$current" packages/*.deb --target "$GITHUB_SHA" --title "LSPlayerProbe ${version}" --notes ""
           fi
-
-          gh release list --limit 100 --json tagName --jq '.[].tagName' | while read -r tag; do
-            [ "$tag" = "$current" ] && continue
-            gh release delete "$tag" --cleanup-tag -y
-          done
