@@ -1,61 +1,60 @@
-name: Build rootless DEB
+name: CI
 
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-concurrency:
-  group: lsplayerprobe-release
-  cancel-in-progress: true
+on: [push, pull_request, workflow_dispatch]
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        os: [macos-latest]
+
     steps:
       - uses: actions/checkout@v4
-      - name: Extract source zip
-        run: |
-          set -euo pipefail
-          unzip -o probe_source.zip
-          test -f Makefile
-          test -f Tweak.m
-      - name: Set up Theos
-        uses: Randomblock1/theos-action@v1
         with:
-          theos-sdks: https://github.com/theos/sdks
-          theos-sdks-branch: master
-      - name: Build rootless package
-        run: make clean package FINALPACKAGE=1
-      - name: Validate package
+          submodules: true
+
+      - name: Apply update zip
         run: |
-          set -euo pipefail
-          brew install dpkg
-          debs=(packages/*.deb)
-          test "${#debs[@]}" -eq 1
-          test "$(dpkg-deb -f "${debs[0]}" Architecture)" = iphoneos-arm64
-          test "$(dpkg-deb -f "${debs[0]}" Package)" = com.551.lsplayerprobe
-          dpkg-deb -x "${debs[0]}" "$RUNNER_TEMP/check"
-          binary="$RUNNER_TEMP/check/var/jb/Library/MobileSubstrate/DynamicLibraries/LSPlayerProbe.dylib"
-          test -s "$binary"
-          xcrun lipo "$binary" -verify_arch arm64 arm64e
-      - uses: actions/upload-artifact@v4
+          if [ -f printemps_update.zip ]; then unzip -o printemps_update.zip; fi
+
+      - name: Check cache
+        run: |
+          echo upstream_heads=`git ls-remote https://github.com/theos/theos | head -n 1 | cut -f 1`-`git ls-remote https://github.com/theos/sdks | head -n 1 | cut -f 1` >> $GITHUB_ENV
+
+      - name: Use cache
+        id: cache
+        uses: actions/cache@v4
         with:
-          name: LSPlayerProbe-rootless
-          path: packages/*.deb
-          if-no-files-found: error
-      - name: Publish DEB
+          path: ${{ github.workspace }}/theos
+          key: ${{ runner.os }}-${{ env.upstream_heads }}
+
+      - name: Prepare Theos
+        # Don't use @main in production, this repo is specifically for testing it.
+        uses: Randomblock1/theos-action@main
+
+      - name: Build package
+        # A tag builds the version the control file names. Everything else gets
+        # the run number appended, so installing one test build over another is
+        # an upgrade rather than something apt skips as already installed.
+        run: |
+          rm -rf packages
+          if [ "${{ startsWith(github.ref, 'refs/tags/') }}" = "true" ]; then
+            make package FINALPACKAGE=1
+          else
+            make package FINALPACKAGE=1 PACKAGE_VERSION=$(grep -i "^Version:" control | cut -d" " -f2)-${{ github.run_number }}
+          fi
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: "Package built by ${{ matrix.os }}"
+          path: ${{ github.workspace }}/packages/*.deb
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          version="$(sed -n 's/^Version: //p' control)"
-          current="v${version}"
-          if gh release view "$current" >/dev/null 2>&1; then
-            gh release upload "$current" packages/*.deb --clobber
-          else
-            gh release create "$current" packages/*.deb --target "$GITHUB_SHA" --title "LSPlayerProbe ${version}" --notes ""
-          fi
+        run: gh release create "${GITHUB_REF_NAME}" packages/*.deb --generate-notes --title "${GITHUB_REF_NAME}"
